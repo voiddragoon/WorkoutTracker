@@ -734,11 +734,19 @@ const posOf = t => new Date(t).getDay();              // position on screen: wee
 const ORDER = [6, 0, 1, 2, 3, 4, 5];                   // storage index for each screen position
 const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return dayStart(d.getTime()); };
 const plans = () => Array.isArray(S.settings.plans) ? S.settings.plans : [];
-function planFor(t){
+const atOf = v => isFinite(v.at) ? v.at : v.from;   // day the version was saved (older versions: the day it took effect)
+function planFor(t){                    // the plan a day is scored against: the newest one saved on or before that day
   const d = dayStart(t); let p = null;
-  for (const v of plans()) if (v.from <= d && (!p || v.from >= p.from)) p = v;
+  for (const v of plans()) if (atOf(v) <= d && (!p || atOf(v) >= atOf(p))) p = v;
   return p && Array.isArray(p.days) ? p : null;
 }
+function showPlanFor(t){                // the plan shown for a day: the newest saved one whose week covers it, so an edit shows across this whole week
+  const d = dayStart(t); let p = null;
+  for (const v of plans()) if (v.from <= d && (!p || atOf(v) >= atOf(p))) p = v;
+  return p && Array.isArray(p.days) ? p : null;
+}
+// drops versions saved earlier today; the 16-hour window also catches ones saved today in another time zone
+const sameDayGone = today => plans().filter(v => atOf(v) < today - 16 * 3600e3);
 const planActive = () => !!planFor(Date.now());
 /* Your Tonal workouts are the names Tonal gives your sessions ("Push B"), newest first, each with its latest session. */
 const sameName = (w, name) => (w.name || '').trim().toLowerCase() === String(name).trim().toLowerCase();
@@ -767,6 +775,7 @@ function planned(t){                     // 'rest' | 'any' | a Tonal workout nam
   return p.days[dowOf(t)] || 'any';
 }
 const planName = planLabel;
+function planShown(t){ const p = showPlanFor(t); return p ? p.days[dowOf(t)] || 'any' : null; }
 function byDay(){ const m = new Map(); for (const w of S.workouts){ const k = dayStart(w.start); if (!m.has(k)) m.set(k, []); m.get(k).push(w); } return m; }
 function dayDone(t, m){
   const id = planned(t); if (id === null) return null;
@@ -802,7 +811,7 @@ function planHero(){
   if (heroDay == null && st.todayDone && planned(today) !== 'rest'){ t = addDays(today, 1); i = ti < 6 ? ti + 1 : -1; kick = 'Today done ✓ · Tomorrow'; }
   else if (i === ti && heroDay == null) kick = `Today · ${DOW[dowOf(now)]}`;
   else kick = `${DOW[dowOf(t)]}${t < today ? (dayDone(t, m) ? ' · done' : dayDone(t, m) === false ? ' · missed' : '') : t === today ? ' · today' : ''}`;
-  const id = planned(t) || 'any', fresh = t === today && !st.todayDone;
+  const id = planShown(t) || 'any', fresh = t === today && !st.todayDone;
   let body;
   if (id === 'rest'){
     body = `<h2>Rest day</h2><p class="mut">Recovery is when the strength gets built, and a planned rest day counts toward your streak.</p>`;
@@ -812,7 +821,7 @@ function planHero(){
   const sk = st.cur ? `<div class="streak"><span class="flame">🔥</span> <b>${st.cur}</b> day${st.cur === 1 ? '' : 's'}${st.best > st.cur ? ` <span class="mut">· best ${st.best}</span>` : ''}</div>`
     : `<div class="streak zero">${st.best ? `Best streak ${st.best} · ` : ''}finish today's plan to start a streak</div>`;
   const strip = ORDER.map((_, k) => {
-    const dt = addDays(wk0, k), d = DOW[dowOf(dt)], q = planned(dt), done = dt <= today ? dayDone(dt, m) : null;
+    const dt = addDays(wk0, k), d = DOW[dowOf(dt)], q = planShown(dt), done = dt <= today ? dayDone(dt, m) : null;
     const cls = [k === i ? 'on' : '', k === ti ? 'nx' : '', done === true && (dt < today || st.todayDone) ? 'ok' : '', done === false && dt < today ? 'miss' : ''].join(' ');
     return `<button class="${cls}" data-a="dayPick" data-i="${k}"><small>${done === true && (dt < today || (dt === today && st.todayDone)) ? '✓ ' : ''}${d}</small><span>${q ? esc(planName(q)) : '—'}</span></button>`;
   }).join('');
@@ -830,7 +839,7 @@ function openSched(){
       + (custom.length ? `<optgroup label="${progs.length ? 'Custom workouts' : 'Your Tonal workouts'}">${custom.map(t => o(t.key, t.name)).join('')}</optgroup>` : '')
       + `<optgroup label="Other">${o('rest', 'Rest')}${o('any', 'Any workout')}</optgroup>`;
   };
-  modal(`<h2>Weekly plan</h2><p class="mut sm" style="margin-top:0">Pick a Tonal program or custom workout for each day.  A day counts toward your streak when a session from it comes in; rest days count on their own, and Any workout counts any session.  Changes apply from today, so past days keep the plan they had.</p>
+  modal(`<h2>Weekly plan</h2><p class="mut sm" style="margin-top:0">Pick a Tonal program or custom workout for each day.  A day counts toward your streak when a session from it comes in; rest days count on their own, and Any workout counts any session.  Changes show for this whole week.  Days already past still count against the plan you had then, so an edit can't break your streak.</p>
     ${tw.length ? '' : '<p class="mut sm">Your programs and workouts appear here after your first import.</p>'}
     <div class="card list">${ORDER.map(k => `<label class="pday"><b>${DOW[k]}</b><select data-f="pday" data-i="${k}">${opts(sched.days[k])}</select></label>`).join('')}</div>
     <div class="stack"><button class="btn primary" data-a="schedSave">Save plan</button>${planActive() ? '<button class="btn ghost" data-a="planOff">Turn off plan</button>' : ''}</div>`);
@@ -1483,14 +1492,14 @@ const A = {
   dayPick: b => { const k = +b.dataset.i; heroDay = heroDay === k || (heroDay == null && k === posOf(Date.now()) && !streak().todayDone) ? null : k; render(); },
   schedEdit: () => { const p = planFor(Date.now()); sched = {days: p ? p.days.slice() : defaultWeek()}; openSched(); },
   schedSave: () => {
-    const today = dayStart(Date.now()), keep = plans().filter(v => v.from !== today);
+    const today = dayStart(Date.now()), wk0 = addDays(today, -posOf(today));
     if (!sched.days.some(id => id !== 'rest')){ toast('Plan at least one workout day'); return; }
-    S.settings.plans = keep.concat({from: today, days: sched.days.slice()});
+    S.settings.plans = sameDayGone(today).concat({from: wk0, at: today, days: sched.days.slice()});
     touchSettings(); heroDay = null; save(); closeModal(); render(); toast('Plan saved');
   },
   planOff: () => {
     const today = dayStart(Date.now());
-    S.settings.plans = plans().filter(v => v.from !== today).concat({from: today, days: null});
+    S.settings.plans = sameDayGone(today).concat({from: today, at: today, days: null});
     touchSettings(); heroDay = null; save(); closeModal(); render(); toast('Plan turned off');
   },
 
