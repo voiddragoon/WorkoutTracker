@@ -729,7 +729,9 @@ let heroDay = null, sched = null;
 /* ---- weekly plan: a workout (or Rest / Any workout) for each weekday, with a streak of days completed.
    Plan versions are kept with the day they took effect, so editing the plan never rewrites past days. ---- */
 const DOW = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-const dowOf = t => (new Date(t).getDay() + 6) % 7;
+const dowOf = t => (new Date(t).getDay() + 6) % 7;   // storage index into plan days (Mon=0 … Sun=6); kept so saved plans stay valid
+const posOf = t => new Date(t).getDay();              // position on screen: weeks are shown Sunday first
+const ORDER = [6, 0, 1, 2, 3, 4, 5];                   // storage index for each screen position
 const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return dayStart(d.getTime()); };
 const plans = () => Array.isArray(S.settings.plans) ? S.settings.plans : [];
 function planFor(t){
@@ -795,11 +797,11 @@ function workoutBody(id, primary){
   return `<h2>${esc(planLabel(id))}</h2>${info}${primary ? tnNote() : ''}`;
 }
 function planHero(){
-  const now = Date.now(), today = dayStart(now), ti = dowOf(now), wk0 = addDays(today, -ti), m = byDay(), st = streak();
+  const now = Date.now(), today = dayStart(now), ti = posOf(now), wk0 = addDays(today, -ti), m = byDay(), st = streak();
   let i = heroDay != null ? heroDay : ti, t = addDays(wk0, i), kick;
-  if (heroDay == null && st.todayDone && planned(today) !== 'rest'){ i = (ti + 1) % 7; t = addDays(today, 1); kick = 'Today done ✓ · Tomorrow'; }
-  else if (i === ti && heroDay == null) kick = `Today · ${DOW[ti]}`;
-  else kick = `${DOW[i]}${t < today ? (dayDone(t, m) ? ' · done' : dayDone(t, m) === false ? ' · missed' : '') : t === today ? ' · today' : ''}`;
+  if (heroDay == null && st.todayDone && planned(today) !== 'rest'){ t = addDays(today, 1); i = ti < 6 ? ti + 1 : -1; kick = 'Today done ✓ · Tomorrow'; }
+  else if (i === ti && heroDay == null) kick = `Today · ${DOW[dowOf(now)]}`;
+  else kick = `${DOW[dowOf(t)]}${t < today ? (dayDone(t, m) ? ' · done' : dayDone(t, m) === false ? ' · missed' : '') : t === today ? ' · today' : ''}`;
   const id = planned(t) || 'any', fresh = t === today && !st.todayDone;
   let body;
   if (id === 'rest'){
@@ -809,8 +811,8 @@ function planHero(){
   } else body = workoutBody(id, fresh);
   const sk = st.cur ? `<div class="streak"><span class="flame">🔥</span> <b>${st.cur}</b> day${st.cur === 1 ? '' : 's'}${st.best > st.cur ? ` <span class="mut">· best ${st.best}</span>` : ''}</div>`
     : `<div class="streak zero">${st.best ? `Best streak ${st.best} · ` : ''}finish today's plan to start a streak</div>`;
-  const strip = DOW.map((d, k) => {
-    const dt = addDays(wk0, k), q = planned(dt), done = dt <= today ? dayDone(dt, m) : null;
+  const strip = ORDER.map((_, k) => {
+    const dt = addDays(wk0, k), d = DOW[dowOf(dt)], q = planned(dt), done = dt <= today ? dayDone(dt, m) : null;
     const cls = [k === i ? 'on' : '', k === ti ? 'nx' : '', done === true && (dt < today || st.todayDone) ? 'ok' : '', done === false && dt < today ? 'miss' : ''].join(' ');
     return `<button class="${cls}" data-a="dayPick" data-i="${k}"><small>${done === true && (dt < today || (dt === today && st.todayDone)) ? '✓ ' : ''}${d}</small><span>${q ? esc(planName(q)) : '—'}</span></button>`;
   }).join('');
@@ -830,7 +832,7 @@ function openSched(){
   };
   modal(`<h2>Weekly plan</h2><p class="mut sm" style="margin-top:0">Pick a Tonal program or custom workout for each day.  A day counts toward your streak when a session from it comes in; rest days count on their own, and Any workout counts any session.  Changes apply from today, so past days keep the plan they had.</p>
     ${tw.length ? '' : '<p class="mut sm">Your programs and workouts appear here after your first import.</p>'}
-    <div class="card list">${DOW.map((n, k) => `<label class="pday"><b>${n}</b><select data-f="pday" data-i="${k}">${opts(sched.days[k])}</select></label>`).join('')}</div>
+    <div class="card list">${ORDER.map(k => `<label class="pday"><b>${DOW[k]}</b><select data-f="pday" data-i="${k}">${opts(sched.days[k])}</select></label>`).join('')}</div>
     <div class="stack"><button class="btn primary" data-a="schedSave">Save plan</button>${planActive() ? '<button class="btn ghost" data-a="planOff">Turn off plan</button>' : ''}</div>`);
 }
 const dayStart = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -1006,21 +1008,43 @@ const MUSCLE_RULES = [[/calf/i,'Calves'], [/tricep|skull/i,'Triceps'], [/hamstri
   [/bench press|chest|\bfly\b|push-?up|floor press/i,'Chest'], [/row|pulldown|pull-?up|chin-?up|pullover|shrug|\blat\b|x pull|mini pull|straight arm/i,'Back'],
   [/squat|lunge|leg press|leg extension|step up|frog press/i,'Quads']];
 const GROUP_MUSCLE = {Chest:'Chest', Back:'Back', Shoulders:'Front delts', Arms:'Biceps', Legs:'Quads', Glutes:'Glutes', Core:'Core'};
-function muscleOf(x){                    // primary muscle only, so a press doesn't also count as a triceps set
+function muscleOf(x){                    // the move's main muscle (counts as 1 set)
   if (!x || x.group === 'Mobility') return null;
   if (x.group === 'Core') return 'Core';
   for (const [re, m] of MUSCLE_RULES) if (re.test(x.name)) return m;
   return GROUP_MUSCLE[x.group] || null;
 }
-function weekStart(off){ const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (d.getDay() + 6) % 7 - 7 * off); return d.getTime(); }
+// Helper muscles count as half a set each (the 'fractional' method from Pelland et al.).  Isolation moves get none.
+const HELPER_RULES = [
+  [/bench press|push-?up|floor press|chest press|incline press|decline press|dip/i, ['Triceps','Front delts']],
+  [/overhead press|shoulder press|push press|arnold/i, ['Triceps','Side delts']],
+  [/row/i, ['Biceps','Rear delts']],
+  [/pulldown|pull-?up|chin-?up|x pull|mini pull/i, ['Biceps']],
+  [/squat|lunge|leg press|step up|frog press/i, ['Glutes']],
+  [/\brdl\b|deadlift|dead lift|good morning/i, ['Glutes']],
+  [/hip thrust|glute bridge|pullthrough/i, ['Hamstrings']]];
+function helpersOf(x, main){
+  if (!x || !main || x.group === 'Mobility' || main === 'Core') return [];
+  if (/straight arm|pullover|upright row|fly\b|raise|curl|extension|kickback/i.test(x.name)) return [];
+  for (const [re, ms] of HELPER_RULES) if (re.test(x.name)) return ms.filter(m => m !== main);
+  return [];
+}
+function creditSets(into, x, n){        // adds n sets: 1 each to the main muscle, 0.5 each to helpers; returns false if uncounted
+  const m = muscleOf(x); if (!m) return false;
+  into[m] = (into[m] || 0) + n;
+  for (const h of helpersOf(x, m)) into[h] = (into[h] || 0) + n / 2;
+  return true;
+}
+const fmtSets = v => { const w = Math.floor(v), f = v - w; return f >= 0.5 ? (w ? w + '½' : '½') : String(w); };
+function weekStart(off){ const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - d.getDay() - 7 * off); return d.getTime(); }
 function renderMuscles(seg){
   const off = prog.wk || 0, t0 = weekStart(off), e = new Date(t0); e.setDate(e.getDate() + 7); const t1 = e.getTime();
   const c = {}; let other = 0, total = 0;
-  const add = (exId, n) => { if (!n) return; const m = muscleOf(ex(exId)); total += n; if (m) c[m] = (c[m] || 0) + n; else other += n; };
+  const add = (exId, n) => { if (!n) return; total += n; if (!creditSets(c, ex(exId), n)) other += n; };
   for (const w of S.workouts) if (w.start >= t0 && w.start < t1) for (const en of w.entries) add(en.exId, en.sets.filter(st => !st.warm && st.r > 0).length);
   const plan = {}, wp = planFor(Date.now());
   if (wp) for (const id of wp.days){ if (id === 'rest' || id === 'any') continue; const w = latestFor(id);
-    if (w) for (const en of w.entries){ const m = muscleOf(ex(en.exId)); if (m) plan[m] = (plan[m] || 0) + workSets(en); } }
+    if (w) for (const en of w.entries) creditSets(plan, ex(en.exId), workSets(en)); }
   const hasPlan = Object.keys(plan).length > 0;
   const scale = Math.max(24, ...MUSCLES.map(m => Math.max(c[m] || 0, plan[m] || 0))) * 1.04;
   const pc = v => (v / scale * 100).toFixed(1);
@@ -1030,9 +1054,9 @@ function renderMuscles(seg){
       <div><b>${lbl}</b><div class="mut xs">${range} · ${total} working set${total === 1 ? '' : 's'}</div></div>
       <button class="icon" data-a="wk" data-d="-1" aria-label="Next week" ${off ? '' : 'disabled'}>›</button></div>
     ${MUSCLES.map(m => { const n = c[m] || 0, cls = n > 20 ? 'hi' : n >= 10 ? 'ok' : '';
-      return `<div class="mrow"><span class="mname">${m}</span><div class="mtrack"><div class="mband" style="left:${pc(10)}%;width:${pc(10)}%"></div>${n ? `<div class="mfill ${cls}" style="width:${pc(n)}%"></div>` : ''}${plan[m] ? `<i class="mplan" style="left:${pc(plan[m])}%" title="Plan: ${Math.round(plan[m])} sets"></i>` : ''}</div><span class="mnum">${n}</span></div>`; }).join('')}
+      return `<div class="mrow"><span class="mname">${m}</span><div class="mtrack"><div class="mband" style="left:${pc(10)}%;width:${pc(10)}%"></div>${n ? `<div class="mfill ${cls}" style="width:${pc(n)}%"></div>` : ''}${plan[m] ? `<i class="mplan" style="left:${pc(plan[m])}%" title="Plan: ${fmtSets(plan[m])} sets"></i>` : ''}</div><span class="mnum">${fmtSets(n)}</span></div>`; }).join('')}
     <div class="mleg mut xs"><span><i class="lb"></i>10–20 sets: common growth range</span>${hasPlan ? `<span><i class="lp"></i>Your weekly plan</span>` : ''}</div></div>
-  <p class="mut xs" style="margin:0 4px">Counts working sets (warm-ups excluded) toward each move's main muscle only, so bench press counts for chest but not triceps.  Weeks start Monday.${other ? `  ${other} set${other === 1 ? '' : 's'} from mobility or full-body moves aren't counted.` : ''}</p>`;
+  <p class="mut xs" style="margin:0 4px">Counts working sets (warm-ups excluded): a full set for each move's main muscle and half a set for each helper muscle, so a bench press set counts 1 for chest and ½ each for triceps and front delts.  Weeks start Sunday.${other ? `  ${other} set${other === 1 ? '' : 's'} from mobility or full-body moves aren't counted.` : ''}</p>`;
   view.innerHTML = h;
 }
 
@@ -1456,7 +1480,7 @@ const A = {
   setHap: b => { S.settings.haptics = b.dataset.v === '1'; touchSettings(); save(); document.querySelectorAll('[data-a=setHap]').forEach(x => x.classList.toggle('on', x === b)); haptic('medium'); },
   progView: b => { prog.view = b.dataset.v; render(); },
   wk: b => { prog.wk = Math.max(0, (prog.wk || 0) + +b.dataset.d); render(); },
-  dayPick: b => { const k = +b.dataset.i; heroDay = heroDay === k || (heroDay == null && k === dowOf(Date.now()) && !streak().todayDone) ? null : k; render(); },
+  dayPick: b => { const k = +b.dataset.i; heroDay = heroDay === k || (heroDay == null && k === posOf(Date.now()) && !streak().todayDone) ? null : k; render(); },
   schedEdit: () => { const p = planFor(Date.now()); sched = {days: p ? p.days.slice() : defaultWeek()}; openSched(); },
   schedSave: () => {
     const today = dayStart(Date.now()), keep = plans().filter(v => v.from !== today);
